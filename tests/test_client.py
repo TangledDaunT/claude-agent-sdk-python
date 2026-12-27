@@ -462,3 +462,65 @@ class TestClaudeSDKClientResourceCleanup:
                 receive_stream.receive_nowait()
 
         anyio.run(_test)
+
+
+class TestFalsyCustomTransport:
+    """Regression for #1743: a supplied custom transport that is falsy
+    (it defines ``__bool__``/``__len__``, for example from its connection
+    state) must still be used instead of spawning the subprocess transport.
+    """
+
+    @staticmethod
+    def _falsy_transport():
+        mock_transport = AsyncMock()
+        mock_transport.__bool__ = Mock(return_value=False)
+        mock_transport.is_ready = Mock(return_value=True)
+
+        async def read_messages():
+            return
+            yield
+
+        mock_transport.read_messages = read_messages
+        return mock_transport
+
+    def test_client_uses_falsy_custom_transport(self):
+        from claude_agent_sdk import ClaudeSDKClient
+
+        async def _test():
+            mock_transport = self._falsy_transport()
+            assert not mock_transport
+            client = ClaudeSDKClient(transport=mock_transport)
+            with (
+                patch(
+                    "claude_agent_sdk._internal.transport.subprocess_cli."
+                    "SubprocessCLITransport"
+                ) as mock_subprocess,
+                patch(
+                    "claude_agent_sdk._internal.query.Query.initialize",
+                    new_callable=AsyncMock,
+                ),
+            ):
+                await client.connect()
+                assert client._transport is mock_transport
+                mock_transport.connect.assert_called_once()
+                mock_subprocess.assert_not_called()
+                await client.disconnect()
+
+        anyio.run(_test)
+
+    def test_query_uses_falsy_custom_transport(self):
+        async def _test():
+            mock_transport = self._falsy_transport()
+            mock_transport.connect = AsyncMock(side_effect=OSError("spawn failed"))
+            with (
+                patch(
+                    "claude_agent_sdk._internal.client.SubprocessCLITransport"
+                ) as mock_subprocess,
+                pytest.raises(OSError, match="spawn failed"),
+            ):
+                async for _ in query(prompt="hi", transport=mock_transport):
+                    pass  # pragma: no cover
+            mock_transport.connect.assert_called_once()
+            mock_subprocess.assert_not_called()
+
+        anyio.run(_test)

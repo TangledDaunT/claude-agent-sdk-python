@@ -169,8 +169,11 @@ class ClaudeSDKClient:
         if self._materialized is not None:
             options = apply_materialized_options(options, self._materialized)
 
-        # Use provided custom transport or create subprocess transport
-        if self._custom_transport:
+        # Use provided custom transport or create subprocess transport.
+        # Identity check, not truthiness: a custom transport may define
+        # __bool__/__len__ (for example based on its connection state) and
+        # be falsy while still being the transport the caller supplied.
+        if self._custom_transport is not None:
             self._transport = self._custom_transport
         else:
             self._transport = SubprocessCLITransport(
